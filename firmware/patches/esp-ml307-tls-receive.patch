@@ -1,0 +1,29 @@
+diff --git a/src/esp/esp_ssl.cc b/src/esp/esp_ssl.cc
+--- a/src/esp/esp_ssl.cc
++++ b/src/esp/esp_ssl.cc
+@@ -214,9 +214,13 @@ void EspSsl::ReceiveTask() {
+         }
+         // Decrypted bytes may remain in mbedTLS when the record is larger than
+         // the read buffer; the socket would not signal readability for them.
++        bool poll_timeout = false;
+         if (!pending) {
+-            // Woken by incoming data, peer close or reset, or shutdown() in Disconnect()
+-            int ret = WaitSocket(sockfd_, true, want_write, -1);
++            // A lost lwIP wakeup or internally buffered TLS record must not
++            // suspend the receiver forever. The socket is nonblocking, so
++            // periodically retry the TLS read even on a select timeout.
++            int ret = WaitSocket(sockfd_, true, want_write, 200);
++            poll_timeout = ret == 0;
+             if (ret < 0 && errno != EINTR) {
+                 ESP_LOGE(TAG, "select failed: errno=%d", errno);
+             }
+@@ -253,6 +257,9 @@ void EspSsl::ReceiveTask() {
+             break;
+         }
+ 
++        if (poll_timeout) {
++            ESP_LOGW(TAG, "TLS read recovered after select timeout: %d bytes", ret);
++        }
+         if (stream_callback_) {
+             data.resize(ret);
+             stream_callback_(data);
