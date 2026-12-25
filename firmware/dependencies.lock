@@ -1,22 +1,10 @@
 dependencies:
   78/esp-ml307:
-    component_hash: 77e7dad27b5d3f1dd69e6ac01f014cd71faa24d04bdf4202205e1fb78d48d44a
-    dependencies:
-    - name: idf
-      version: '>=5.5.2'
-    - name: 78/uart-uhci
-      rules:
-      - if: target not in [esp32]
-      version: ^0.4.1
-    - matches:
-      - if: idf_version >=6.0
-      name: espressif/mqtt
-      version: ^1.0.0
+    dependencies: []
     source:
-      git: https://github.com/78/esp-ml307.git
-      path: .
-      type: git
-    version: 39638f2a4e514e12ef5d8afc7241db5b9b394086
+      path: components/78__esp-ml307
+      type: local
+    version: 3.8.1
   78/esp-wifi-connect:
     component_hash: 24232dc15ebb239212dab37bdc8f5553e37edf8806268a05c28a7aa42dcd9422
     dependencies:
@@ -72,7 +60,7 @@ dependencies:
       require: private
       version: '>=5.5.2'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 0.4.1
   78/xiaozhi-fonts:
@@ -942,6 +930,7 @@ direct_dependencies:
 - 78/esp-wifi-connect
 - 78/esp_lcd_nv3023
 - 78/uart-eth-modem
+- 78/uart-uhci
 - 78/xiaozhi-fonts
 - espressif/adc_battery_estimation
 - espressif/adc_mic
@@ -978,6 +967,7 @@ direct_dependencies:
 - espressif/iot_usbh_rndis
 - espressif/knob
 - espressif/led_strip
+- espressif/mqtt
 - espressif2022/image_player
 - idf
 - lvgl/lvgl
@@ -987,6 +977,6 @@ direct_dependencies:
 - waveshare/esp_lcd_sh8601
 - waveshare/esp_lcd_touch_cst9217
 - wvirgil123/sscma_client
-manifest_hash: dd78432e7c37103b22012677f813255683b0683303578ff74f378159bd7aaace
+manifest_hash: f4d51c57d354e575bd0833c9a42002474d729b0887d1923bafd5c2f8048e4ca1
 target: esp32s3
 version: 3.0.0
