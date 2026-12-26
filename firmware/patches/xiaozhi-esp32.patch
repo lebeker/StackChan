@@ -249,11 +249,12 @@ index 31de205..c6b647a 100644
      aborted_ = true;
      if (protocol_) {
 diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-index 7f7582b..a23e819 100644
+index 7f7582b..ba61c90 100644
 --- a/main/audio/audio_service.cc
 +++ b/main/audio/audio_service.cc
-@@ -1,5 +1,8 @@
+@@ -1,5 +1,9 @@
  #include "audio_service.h"
++#include "stackchan/reply_playout.h"
  #include <esp_log.h>
 +#ifdef CONFIG_STACKCHAN_AI_AUDIO_METRICS
 +#include <cinttypes>
@@ -261,7 +262,7 @@ index 7f7582b..a23e819 100644
  #include <cstring>
  
  #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
-@@ -161,13 +164,22 @@ void AudioService::Start() {
+@@ -161,13 +165,22 @@ void AudioService::Start() {
  #endif
  
      /* Start the opus codec task */
@@ -286,7 +287,7 @@ index 7f7582b..a23e819 100644
  }
  
  void AudioService::Stop() {
-@@ -181,6 +193,11 @@ void AudioService::Stop() {
+@@ -181,6 +194,11 @@ void AudioService::Stop() {
          std::lock_guard<std::mutex> lock(audio_queue_mutex_);
          ++playback_generation_;
          audio_encode_queue_.clear();
@@ -298,7 +299,7 @@ index 7f7582b..a23e819 100644
          audio_decode_queue_.clear();
          audio_playback_queue_.clear();
          audio_testing_queue_.clear();
-@@ -324,8 +341,16 @@ void AudioService::AudioInputTask() {
+@@ -324,16 +342,58 @@ void AudioService::AudioInputTask() {
  }
  
  void AudioService::AudioOutputTask() {
@@ -315,14 +316,39 @@ index 7f7582b..a23e819 100644
          audio_queue_cv_.wait(
              lock, [this]() { return !audio_playback_queue_.empty() || service_stopped_.load(); });
          if (service_stopped_.load()) {
-@@ -334,6 +359,16 @@ void AudioService::AudioOutputTask() {
+             break;
+         }
  
++#ifdef CONFIG_STACKCHAN_AI_AUDIO_METRICS
++        const int64_t empty_wait_us = wait_start ? esp_timer_get_time() - wait_start : 0;
++        const auto& front = audio_playback_queue_.front();
++        const uint32_t front_id = front.reply_id;
++        if (stackchan::ReplyPlayout::prebuffer(front.udp_voice,
++                front_id && reply_.id == front_id && !reply_.end,
++                previous_reply != front_id, empty_wait_us)) {
++            const uint32_t gen = playback_generation_;
++            const auto buffer_start = esp_timer_get_time();
++            // Count encoded frames too: the PCM queue is deliberately limited to two.
++            audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(stackchan::ReplyPlayout::max_wait_ms),
++                [this, front_id, gen]() {
++                    return service_stopped_.load() || playback_generation_ != gen ||
++                        reply_.id != front_id || reply_.end ||
++                        audio_playback_queue_.size() + audio_decode_queue_.size() +
++                        static_cast<unsigned>(decode_in_flight_) >= stackchan::ReplyPlayout::target_frames;
++                });
++            if (service_stopped_.load()) break;
++            if (playback_generation_ != gen || audio_playback_queue_.empty()) continue;
++            ESP_LOGI("ProbeAudio", "id=%u buffer_wait_ms=%lld buffered_frames=%u",
++                static_cast<unsigned>(front_id), static_cast<long long>((esp_timer_get_time()-buffer_start)/1000),
++                static_cast<unsigned>(audio_playback_queue_.size()+audio_decode_queue_.size()+decode_in_flight_));
++        }
++#endif
          auto task = std::move(audio_playback_queue_.front());
          audio_playback_queue_.pop_front();
 +#ifdef CONFIG_STACKCHAN_AI_AUDIO_METRICS
 +        if (task.reply_id && task.reply_id == reply_.id && previous_reply == task.reply_id &&
 +            wait_start && previous_pcm_us > 0) {
-+            reply_.observeEmptyWait(esp_timer_get_time() - wait_start, previous_pcm_us);
++            reply_.observeEmptyWait(empty_wait_us, previous_pcm_us);
 +        }
 +        previous_reply = task.reply_id;
 +        previous_pcm_us = previous_reply ? static_cast<int64_t>(task.pcm.size()) * 1000000 /
@@ -332,7 +358,7 @@ index 7f7582b..a23e819 100644
          output_in_flight_ = true;
          audio_queue_cv_.notify_all();
          lock.unlock();
-@@ -366,6 +401,11 @@ void AudioService::AudioOutputTask() {
+@@ -366,6 +426,11 @@ void AudioService::AudioOutputTask() {
          }
  #endif
          output_in_flight_ = false;
@@ -344,17 +370,77 @@ index 7f7582b..a23e819 100644
          notify_drained = MarkPlaybackDrainedLocked();
          audio_queue_cv_.notify_all();
          lock.unlock();
-@@ -405,6 +445,9 @@ void AudioService::OpusCodecTask() {
+@@ -379,6 +444,9 @@ void AudioService::AudioOutputTask() {
+ }
+ 
+ void AudioService::OpusCodecTask() {
++#ifdef CONFIG_STACKCHAN_AI_AUDIO_METRICS
++    uint32_t last_decoded_reply = 0, last_decoded_generation = 0, plc_failed_reply = 0;
++#endif
+     while (true) {
+         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
+         audio_queue_cv_.wait(lock, [this]() {
+@@ -405,6 +473,10 @@ void AudioService::OpusCodecTask() {
              task.timestamp = packet->timestamp;
              task.playback_id = packet->playback_id;
              task.media_position_ms = packet->media_position_ms;
 +#ifdef CONFIG_STACKCHAN_AI_AUDIO_METRICS
 +            task.reply_id = packet->reply_id;
++            task.udp_voice = packet->reply_id && packet->missing_before != UINT32_MAX;
 +#endif
  
              SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
              bool decoded = false;
-@@ -610,6 +653,15 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
+@@ -423,10 +495,47 @@ void AudioService::OpusCodecTask() {
+                 };
+                 esp_audio_dec_info_t dec_info = {};
+                 std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
++                size_t recovered_samples = 0;
++#ifdef CONFIG_STACKCHAN_AI_AUDIO_METRICS
++                const uint32_t conceal = stackchan::ReplyPlayout::conceal(
++                    task.udp_voice && task.reply_id == last_decoded_reply &&
++                    generation == last_decoded_generation && task.reply_id != plc_failed_reply,
++                    packet->missing_before);
++                if (conceal) {
++                    // A bounded PLC prefix shares the next real packet's output task. No
++                    // extra playback queue entries and no cross-reply concealment.
++                    task.pcm.resize(decoder_frame_size_ * (conceal + 1));
++                    uint8_t placeholder = 0;
++                    unsigned recovered = 0;
++                    for (unsigned i = 0; i < conceal; ++i) {
++                        esp_audio_dec_in_raw_t loss = {.buffer=&placeholder, .len=0, .consumed=0,
++                            .frame_recover=ESP_AUDIO_DEC_RECOVERY_PLC};
++                        esp_audio_dec_out_frame_t plc = {
++                            .buffer=reinterpret_cast<uint8_t*>(task.pcm.data()+recovered_samples),
++                            .len=static_cast<uint32_t>(decoder_frame_size_*sizeof(int16_t)), .decoded_size=0};
++                        esp_audio_dec_info_t plc_info = {};
++                        const auto rc = esp_opus_dec_decode(opus_decoder_, &loss, &plc, &plc_info);
++                        if (rc != ESP_AUDIO_ERR_OK || !plc.decoded_size || plc.decoded_size > plc.len ||
++                            plc.decoded_size % sizeof(int16_t)) {
++                            plc_failed_reply = task.reply_id;
++                            break;
++                        }
++                        recovered_samples += plc.decoded_size / sizeof(int16_t);
++                        ++recovered;
++                    }
++                    out_frame.buffer = reinterpret_cast<uint8_t*>(task.pcm.data()+recovered_samples);
++                    ESP_LOGI("ProbeAudio", "id=%u plc_requested=%u plc_recovered=%u",
++                        static_cast<unsigned>(task.reply_id), static_cast<unsigned>(conceal), recovered);
++                }
++#endif
+                 auto ret = esp_opus_dec_decode(opus_decoder_, &raw, &out_frame, &dec_info);
+                 decoder_lock.unlock();
+                 if (ret == ESP_AUDIO_ERR_OK) {
+-                    task.pcm.resize(out_frame.decoded_size / sizeof(int16_t));
++#ifdef CONFIG_STACKCHAN_AI_AUDIO_METRICS
++                    last_decoded_reply = task.udp_voice ? task.reply_id : 0;
++                    last_decoded_generation = generation;
++#endif
++                    task.pcm.resize(recovered_samples + out_frame.decoded_size / sizeof(int16_t));
+                     if (decoder_sample_rate_ != codec_->output_sample_rate() &&
+                         output_resampler_ != nullptr) {
+                         uint32_t target_size = 0;
+@@ -610,6 +719,15 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
      std::unique_lock<std::mutex> lock(audio_queue_mutex_);
      const uint32_t generation = playback_generation_;
      if (audio_decode_queue_.size() >= MAX_DECODE_PACKETS_IN_QUEUE) {
@@ -370,7 +456,7 @@ index 7f7582b..a23e819 100644
          if (wait) {
              audio_queue_cv_.wait(lock, [this, generation]() {
                  return service_stopped_.load() || generation != playback_generation_ ||
-@@ -795,6 +847,24 @@ bool AudioService::IsPlaybackIdle() {
+@@ -795,6 +913,24 @@ bool AudioService::IsPlaybackIdle() {
      return IsPlaybackDrainedLocked();
  }
  
@@ -395,7 +481,7 @@ index 7f7582b..a23e819 100644
  void AudioService::ResetDecoder() {
      bool notify_drained = false;
      {
-@@ -817,12 +887,70 @@ void AudioService::ResetDecoder() {
+@@ -817,12 +953,71 @@ void AudioService::ResetDecoder() {
      }
  }
  
@@ -432,6 +518,7 @@ index 7f7582b..a23e819 100644
 +    if (!reply_.abort_us && strcmp(reason, "abort") == 0) {
 +        reply_.abort_us = esp_timer_get_time();
 +    }
++    audio_queue_cv_.notify_all(); // Release a short reply without waiting for prebuffer target.
 +    if (IsPlaybackDrainedLocked()) {
 +        LogReplyMetricsLocked();
 +    }
@@ -467,7 +554,7 @@ index 7f7582b..a23e819 100644
          return false;
      }
 diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
-index f8b510f..3eb226d 100644
+index f8b510f..d56254d 100644
 --- a/main/audio/audio_service.h
 +++ b/main/audio/audio_service.h
 @@ -24,6 +24,9 @@
@@ -480,17 +567,18 @@ index f8b510f..3eb226d 100644
  
  /*
   * There are two types of audio data flow:
-@@ -101,6 +104,9 @@ struct AudioTask {
+@@ -101,6 +104,10 @@ struct AudioTask {
      uint32_t timestamp = 0;
      uint32_t playback_id = 0;
      uint32_t media_position_ms = 0;
 +#ifdef CONFIG_STACKCHAN_AI_AUDIO_METRICS
 +    uint32_t reply_id = 0;
++    bool udp_voice = false;
 +#endif
  };
  
  struct DebugStatistics {
-@@ -125,6 +131,7 @@ public:
+@@ -125,6 +132,7 @@ public:
      bool IsVoiceDetected() const { return voice_detected_; }
      bool IsIdle();
      bool IsPlaybackIdle();
@@ -498,7 +586,7 @@ index f8b510f..3eb226d 100644
      bool IsWakeWordRunning() const {
          return xEventGroupGetBits(event_group_) & AS_EVENT_WAKE_WORD_RUNNING;
      }
-@@ -146,6 +153,11 @@ public:
+@@ -146,6 +154,11 @@ public:
      void PlaySound(const std::string_view& sound);
      bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
      void ResetDecoder();
@@ -510,7 +598,7 @@ index f8b510f..3eb226d 100644
      void SetModelsList(srmodel_list_t* models_list);
  
  private:
-@@ -220,6 +232,12 @@ private:
+@@ -220,6 +233,12 @@ private:
      void CheckAndUpdateAudioPowerState();
      bool IsPlaybackDrainedLocked() const;
      bool MarkPlaybackDrainedLocked();

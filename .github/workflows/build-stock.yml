@@ -1,7 +1,7 @@
-name: StackChan WiFi PSRAM trial
+name: StackChan UDP playout trial
 on:
   push:
-    branches: [experiment/wifi-psram]
+    branches: [experiment/udp-playout]
     paths: ['.github/workflows/build-stock.yml', 'firmware/**']
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
           find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: stackchan-wifi-psram-trial
+          name: stackchan-udp-playout-trial
           path: stock/
           if-no-files-found: error
           retention-days: 7
