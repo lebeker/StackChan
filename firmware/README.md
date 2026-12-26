@@ -26,9 +26,9 @@ run `idf.py menuconfig`, press `/`, search for `STACKCHAN_AI_AUDIO_TRIAL`,
 enable it, save and run `idf.py build`. For a fresh build you can also set
 `CONFIG_STACKCHAN_AI_AUDIO_TRIAL=y` in `sdkconfig.defaults.local`.
 
-The trial prefers an offered WebSocket and lets its receive callback wait for
-room in the decode queue. It keeps the existing MQTT receive behavior when
-only MQTT is available. Both CoreS3 I2S rings use eight descriptors instead
+This A/B trial retains the audio and Wi-Fi tuning but prefers MQTT/UDP when
+MQTT is offered. Only a WebSocket-only connection uses the blocking decode-queue
+callback; MQTT retains its normal non-blocking receive behavior. Both CoreS3 I2S rings use eight descriptors instead
 of six (80 ms instead of 60 ms at 24 kHz, 240 frames per descriptor). It uses
 more internal DMA memory. For comparisons, record time to first audio, missing
 syllables during a reply, wake-up, interruption and reconnect behavior.

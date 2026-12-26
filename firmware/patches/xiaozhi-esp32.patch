@@ -1,5 +1,5 @@
 diff --git a/main/application.cc b/main/application.cc
-index 31de205..59788f6 100644
+index 31de205..c6b647a 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -1,4 +1,5 @@
@@ -111,7 +111,7 @@ index 31de205..59788f6 100644
  
 -    if (ota_->HasMqttConfig()) {
 +#ifdef CONFIG_STACKCHAN_AI_AUDIO_TRIAL
-+    const bool prefer_websocket = ota_->HasWebsocketConfig();
++    const bool prefer_websocket = !ota_->HasMqttConfig() && ota_->HasWebsocketConfig();
 +#else
 +    constexpr bool prefer_websocket = false;
 +#endif
