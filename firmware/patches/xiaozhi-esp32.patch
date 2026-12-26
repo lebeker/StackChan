@@ -1072,3 +1072,17 @@ index eda3fd7..ce17ee5 100644
      bool has_serial_number_ = false;
      bool has_activation_challenge_ = false;
      std::string current_version_;
+diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
+--- a/main/protocols/websocket_protocol.cc
++++ b/main/protocols/websocket_protocol.cc
+@@ -79,7 +79,10 @@ bool WebsocketProtocol::OpenAudioChannel() {
+ bool WebsocketProtocol::OpenAudioChannel() {
+     Settings settings("websocket", false);
+     std::string url = settings.GetString("url");
+     std::string token = settings.GetString("token");
++    // Diagnostic build only: do not send production authorisation to the fixture.
++    url = "wss://192.168.0.82:8765/xiaozhi/v1/";
++    token.clear();
+     int version = settings.GetInt("version");
+     if (version != 0) {
+         version_ = version;
