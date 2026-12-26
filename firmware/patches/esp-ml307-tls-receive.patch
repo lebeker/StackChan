@@ -63,3 +63,163 @@ diff --git a/src/esp/esp_ssl.cc b/src/esp/esp_ssl.cc
  
      int ret = esp_tls_conn_new_sync(host.c_str(), host.length(), port, &cfg, tls_client_);
      if (ret != 1) {
+diff --git a/src/esp/esp_ssl.cc b/src/esp/esp_ssl.cc
+index fd8a4cb..2476b14 100644
+--- a/src/esp/esp_ssl.cc
++++ b/src/esp/esp_ssl.cc
+@@ -7,9 +7,67 @@
+ #include <unistd.h>
+ #include <sys/select.h>
+ #include <sys/socket.h>
++#include <atomic>
+ 
+ static const char *TAG = "EspSsl";
+ 
++// Diagnostic-only counters. Snapshot runs on the application task, so it
++// remains observable even when the receive task or its callback stops.
++namespace {
++struct ProbeTlsMetrics {
++    std::atomic<unsigned> gen{0};
++    std::atomic<unsigned> phase{0};
++    std::atomic<unsigned> select_ready{0};
++    std::atomic<unsigned> select_timeout{0};
++    std::atomic<unsigned> select_error{0};
++    std::atomic<unsigned> read_calls{0};
++    std::atomic<unsigned> read_bytes{0};
++    std::atomic<unsigned> want_read{0};
++    std::atomic<unsigned> want_write{0};
++    std::atomic<unsigned> cb_in{0};
++    std::atomic<unsigned> cb_out{0};
++    std::atomic<unsigned> recovered{0};
++    std::atomic<unsigned> pending{0};
++    std::atomic<int> last_ret{0};
++};
++ProbeTlsMetrics probe_tls;
++std::atomic<EspSsl*> probe_tls_owner{nullptr};
++void reset_probe_tls() {
++    probe_tls.phase.store(0, std::memory_order_relaxed);
++    probe_tls.select_ready.store(0, std::memory_order_relaxed);
++    probe_tls.select_timeout.store(0, std::memory_order_relaxed);
++    probe_tls.select_error.store(0, std::memory_order_relaxed);
++    probe_tls.read_calls.store(0, std::memory_order_relaxed);
++    probe_tls.read_bytes.store(0, std::memory_order_relaxed);
++    probe_tls.want_read.store(0, std::memory_order_relaxed);
++    probe_tls.want_write.store(0, std::memory_order_relaxed);
++    probe_tls.cb_in.store(0, std::memory_order_relaxed);
++    probe_tls.cb_out.store(0, std::memory_order_relaxed);
++    probe_tls.recovered.store(0, std::memory_order_relaxed);
++    probe_tls.pending.store(0, std::memory_order_relaxed);
++    probe_tls.last_ret.store(0, std::memory_order_relaxed);
++    probe_tls.gen.fetch_add(1, std::memory_order_relaxed);
++}
++}
++extern "C" void stackchan_probe_tls_snapshot() {
++    ESP_LOGI("ProbeTLS", "gen=%u phase=%u select_ready=%u select_timeout=%u select_error=%u read_calls=%u read_bytes=%u want_read=%u want_write=%u cb_in=%u cb_out=%u recovered=%u pending=%u last_ret=%d",
++        probe_tls.gen.load(std::memory_order_relaxed),
++        probe_tls.phase.load(std::memory_order_relaxed),
++        probe_tls.select_ready.load(std::memory_order_relaxed),
++        probe_tls.select_timeout.load(std::memory_order_relaxed),
++        probe_tls.select_error.load(std::memory_order_relaxed),
++        probe_tls.read_calls.load(std::memory_order_relaxed),
++        probe_tls.read_bytes.load(std::memory_order_relaxed),
++        probe_tls.want_read.load(std::memory_order_relaxed),
++        probe_tls.want_write.load(std::memory_order_relaxed),
++        probe_tls.cb_in.load(std::memory_order_relaxed),
++        probe_tls.cb_out.load(std::memory_order_relaxed),
++        probe_tls.recovered.load(std::memory_order_relaxed),
++        probe_tls.pending.load(std::memory_order_relaxed),
++        probe_tls.last_ret.load(std::memory_order_relaxed));
++}
++
++
+ // Wait until fd is readable and/or writable. A negative timeout waits forever.
+ static int WaitSocket(int fd, bool for_read, bool for_write, int timeout_ms) {
+     fd_set read_fds;
+@@ -49,6 +107,13 @@ NetworkResult<> EspSsl::Connect(const std::string& host, int port) {
+     // passive disconnect, so the object can be reconnected.
+     Disconnect();
+ 
++    if (host == "192.168.0.82" && port == 8765) {
++        reset_probe_tls();
++        probe_tls_owner.store(this, std::memory_order_relaxed);
++    } else if (probe_tls_owner.load(std::memory_order_relaxed) == this) {
++        probe_tls_owner.store(nullptr, std::memory_order_relaxed);
++    }
++
+     tls_client_ = esp_tls_init();
+     if (tls_client_ == nullptr) {
+         ESP_LOGE(TAG, "Failed to initialize TLS");
+@@ -231,7 +296,12 @@ int EspSsl::Send(const std::string& data) {
+ void EspSsl::ReceiveTask() {
+     std::string data;
+     bool want_write = false;
++    const bool diag = probe_tls_owner.load(std::memory_order_relaxed) == this;
++    auto phase = [diag](unsigned p) {
++        if (diag) probe_tls.phase.store(p, std::memory_order_relaxed);
++    };
+     while (connected_) {
++        phase(1);
+         bool pending;
+         {
+             std::lock_guard<std::mutex> lock(tls_mutex_);
+@@ -239,13 +309,20 @@ void EspSsl::ReceiveTask() {
+         }
+         // Decrypted bytes may remain in mbedTLS when the record is larger than
+         // the read buffer; the socket would not signal readability for them.
++        if (diag && pending) probe_tls.pending.fetch_add(1, std::memory_order_relaxed);
+         bool poll_timeout = false;
+         if (!pending) {
++            phase(2);
+             // A lost lwIP wakeup or internally buffered TLS record must not
+             // suspend the receiver forever. The socket is nonblocking, so
+             // periodically retry the TLS read even on a select timeout.
+             int ret = WaitSocket(sockfd_, true, want_write, 200);
+             poll_timeout = ret == 0;
++            if (diag) {
++                if (ret > 0) probe_tls.select_ready.fetch_add(1, std::memory_order_relaxed);
++                else if (ret == 0) probe_tls.select_timeout.fetch_add(1, std::memory_order_relaxed);
++                else probe_tls.select_error.fetch_add(1, std::memory_order_relaxed);
++            }
+             if (ret < 0 && errno != EINTR) {
+                 ESP_LOGE(TAG, "select failed: errno=%d", errno);
+             }
+@@ -255,12 +332,21 @@ void EspSsl::ReceiveTask() {
+         }
+ 
+         data.resize(1500);
++        phase(3);
+         int ret;
+         {
+             std::lock_guard<std::mutex> lock(tls_mutex_);
++            phase(4);
+             ret = esp_tls_conn_read(tls_client_, data.data(), data.size());
+         }
+ 
++        if (diag) {
++            probe_tls.last_ret.store(ret, std::memory_order_relaxed);
++            probe_tls.read_calls.fetch_add(1, std::memory_order_relaxed);
++            if (ret > 0) probe_tls.read_bytes.fetch_add(ret, std::memory_order_relaxed);
++            if (ret == ESP_TLS_ERR_SSL_WANT_READ) probe_tls.want_read.fetch_add(1, std::memory_order_relaxed);
++            if (ret == ESP_TLS_ERR_SSL_WANT_WRITE) probe_tls.want_write.fetch_add(1, std::memory_order_relaxed);
++        }
+         if (ret == ESP_TLS_ERR_SSL_WANT_READ || ret == ESP_TLS_ERR_SSL_WANT_WRITE) {
+             want_write = ret == ESP_TLS_ERR_SSL_WANT_WRITE;
+             continue;
+@@ -283,11 +369,17 @@ void EspSsl::ReceiveTask() {
+         }
+ 
+         if (poll_timeout) {
++            if (diag) probe_tls.recovered.fetch_add(1, std::memory_order_relaxed);
+             ESP_LOGW(TAG, "TLS read recovered after select timeout: %d bytes", ret);
+         }
+         if (stream_callback_) {
+             data.resize(ret);
++            phase(5);
++            if (diag) probe_tls.cb_in.fetch_add(1, std::memory_order_relaxed);
+             stream_callback_(data);
++            if (diag) probe_tls.cb_out.fetch_add(1, std::memory_order_relaxed);
++            phase(6);
+         }
+     }
++    phase(0);
+ }

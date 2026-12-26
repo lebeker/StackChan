@@ -1086,3 +1086,130 @@ diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_pro
      int version = settings.GetInt("version");
      if (version != 0) {
          version_ = version;
+diff --git a/main/application.cc b/main/application.cc
+index 9480972..01e1595 100644
+--- a/main/application.cc
++++ b/main/application.cc
+@@ -23,6 +23,9 @@
+ 
+ #define TAG "Application"
+ 
++extern "C" void stackchan_probe_tls_snapshot();
++extern "C" void stackchan_probe_ws_snapshot();
++
+ #ifdef CONFIG_STACKCHAN_AI_AUDIO_TRIAL
+ // The receive callback and main event loop run on different tasks.
+ static std::atomic<TickType_t> ws_tts_progress{0};
+@@ -280,6 +283,11 @@ void Application::Run() {
+ 
+         if (bits & MAIN_EVENT_CLOCK_TICK) {
+             clock_ticks_++;
++            if (GetDeviceState() == kDeviceStateSpeaking || GetDeviceState() == kDeviceStateListening ||
++                GetDeviceState() == kDeviceStateConnecting) {
++                stackchan_probe_tls_snapshot();
++                stackchan_probe_ws_snapshot();
++            }
+ #ifdef CONFIG_STACKCHAN_AI_AUDIO_TRIAL
+             // A stalled TTS stream is not a successful reply. Recover the
+             // channel only when playback has drained and no progress arrives.
+diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
+index dab1314..3842c4e 100644
+--- a/main/protocols/websocket_protocol.cc
++++ b/main/protocols/websocket_protocol.cc
+@@ -8,10 +8,47 @@
+ #include <arpa/inet.h>
+ #include <cJSON.h>
+ #include <cstring>
++#include <atomic>
+ #include "assets/lang_config.h"
+ 
+ #define TAG "WS"
+ 
++namespace {
++struct ProbeWsMetrics {
++    std::atomic<unsigned> gen{0};
++    std::atomic<unsigned> binary_in{0};
++    std::atomic<unsigned> binary_bytes{0};
++    std::atomic<unsigned> binary_out{0};
++    std::atomic<unsigned> text_in{0};
++    std::atomic<unsigned> text_out{0};
++    std::atomic<unsigned> tts_start{0};
++    std::atomic<unsigned> tts_stop{0};
++};
++ProbeWsMetrics probe_ws;
++void reset_probe_ws() {
++    probe_ws.binary_in.store(0, std::memory_order_relaxed);
++    probe_ws.binary_bytes.store(0, std::memory_order_relaxed);
++    probe_ws.binary_out.store(0, std::memory_order_relaxed);
++    probe_ws.text_in.store(0, std::memory_order_relaxed);
++    probe_ws.text_out.store(0, std::memory_order_relaxed);
++    probe_ws.tts_start.store(0, std::memory_order_relaxed);
++    probe_ws.tts_stop.store(0, std::memory_order_relaxed);
++    probe_ws.gen.fetch_add(1, std::memory_order_relaxed);
++}
++}
++extern "C" void stackchan_probe_ws_snapshot() {
++    ESP_LOGI("ProbeWS", "gen=%u binary_in=%u binary_bytes=%u binary_out=%u text_in=%u text_out=%u tts_start=%u tts_stop=%u",
++        probe_ws.gen.load(std::memory_order_relaxed),
++        probe_ws.binary_in.load(std::memory_order_relaxed),
++        probe_ws.binary_bytes.load(std::memory_order_relaxed),
++        probe_ws.binary_out.load(std::memory_order_relaxed),
++        probe_ws.text_in.load(std::memory_order_relaxed),
++        probe_ws.text_out.load(std::memory_order_relaxed),
++        probe_ws.tts_start.load(std::memory_order_relaxed),
++        probe_ws.tts_stop.load(std::memory_order_relaxed));
++}
++
++
+ WebsocketProtocol::WebsocketProtocol() { event_group_handle_ = xEventGroupCreate(); }
+ 
+ WebsocketProtocol::~WebsocketProtocol() { vEventGroupDelete(event_group_handle_); }
+@@ -83,6 +120,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
+     // Diagnostic build only: do not send production authorisation to the fixture.
+     url = "wss://192.168.0.82:8765/xiaozhi/v1/";
+     token.clear();
++    reset_probe_ws();
+     int version = settings.GetInt("version");
+     if (version != 0) {
+         version_ = version;
+@@ -110,6 +148,8 @@ bool WebsocketProtocol::OpenAudioChannel() {
+ 
+     websocket_->OnData([this](const char* data, size_t len, bool binary) {
+         if (binary) {
++            probe_ws.binary_in.fetch_add(1, std::memory_order_relaxed);
++            probe_ws.binary_bytes.fetch_add(len, std::memory_order_relaxed);
+             if (on_incoming_audio_ != nullptr) {
+                 if (version_ == 2) {
+                     BinaryProtocol2* bp2 = (BinaryProtocol2*)data;
+@@ -141,7 +181,9 @@ bool WebsocketProtocol::OpenAudioChannel() {
+                         .payload = std::vector<uint8_t>((uint8_t*)data, (uint8_t*)data + len)}));
+                 }
+             }
++            probe_ws.binary_out.fetch_add(1, std::memory_order_relaxed);
+         } else {
++            probe_ws.text_in.fetch_add(1, std::memory_order_relaxed);
+             // Parse JSON data
+             auto root = cJSON_ParseWithLength(data, len);
+             auto type = cJSON_GetObjectItem(root, "type");
+@@ -149,6 +191,13 @@ bool WebsocketProtocol::OpenAudioChannel() {
+                 if (strcmp(type->valuestring, "hello") == 0) {
+                     ParseServerHello(root);
+                 } else {
++                    if (strcmp(type->valuestring, "tts") == 0) {
++                        auto state = cJSON_GetObjectItem(root, "state");
++                        if (cJSON_IsString(state)) {
++                            if (strcmp(state->valuestring, "start") == 0) probe_ws.tts_start.fetch_add(1, std::memory_order_relaxed);
++                            if (strcmp(state->valuestring, "stop") == 0) probe_ws.tts_stop.fetch_add(1, std::memory_order_relaxed);
++                        }
++                    }
+                     if (on_incoming_json_ != nullptr) {
+                         on_incoming_json_(root);
+                     }
+@@ -157,6 +206,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
+                 ESP_LOGE(TAG, "Missing message type, data: %s", std::string(data, len).c_str());
+             }
+             cJSON_Delete(root);
++            probe_ws.text_out.fetch_add(1, std::memory_order_relaxed);
+         }
+         last_incoming_time_ = std::chrono::steady_clock::now();
+     });
