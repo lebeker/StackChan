@@ -1,5 +1,5 @@
 diff --git a/main/application.cc b/main/application.cc
-index 31de205..5777414 100644
+index 31de205..59788f6 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -1,4 +1,5 @@
@@ -59,7 +59,22 @@ index 31de205..5777414 100644
              auto display = Board::GetInstance().GetDisplay();
              display->UpdateStatusBar();
  
-@@ -442,6 +476,7 @@ void Application::CheckAssetsVersion() {
+@@ -358,6 +392,14 @@ void Application::HandleActivationDoneEvent() {
+         Schedule([this]() {
+             // Play the success sound to indicate the device is ready
+             audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
++            // Entering AI Agent explicitly requests a hands-free conversation.
++            // Use the ordinary tap path (AEC-aware automatic listening), not
++            // StartListening(), which forces manual-stop mode. Recheck state
++            // so a tap or an activation error cannot initiate a second session.
++            if (GetDeviceState() == kDeviceStateIdle && protocol_ && last_error_message_.empty()) {
++                ESP_LOGI(TAG, "AI Agent auto-listen on activation");
++                HandleToggleChatEvent();
++            }
+         });
+     }
+ }
+@@ -442,6 +484,7 @@ void Application::CheckAssetsVersion() {
  void Application::CheckNewVersion() {
      const int MAX_RETRY = 10;
      int retry_count = 0;
@@ -67,7 +82,7 @@ index 31de205..5777414 100644
      int retry_delay = 10;  // Initial retry delay in seconds
  
      auto& board = Board::GetInstance();
-@@ -499,15 +534,18 @@ void Application::CheckNewVersion() {
+@@ -499,15 +542,18 @@ void Application::CheckNewVersion() {
  
          // No new version, mark the current version as valid
          ota_->MarkCurrentVersionValid();
@@ -90,7 +105,7 @@ index 31de205..5777414 100644
          }
  
          // This will block the loop until the activation is done or timeout
-@@ -535,7 +573,12 @@ void Application::InitializeProtocol() {
+@@ -535,7 +581,12 @@ void Application::InitializeProtocol() {
  
      display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
  
@@ -104,7 +119,7 @@ index 31de205..5777414 100644
          protocol_ = std::make_unique<MqttProtocol>();
      } else if (ota_->HasWebsocketConfig()) {
          protocol_ = std::make_unique<WebsocketProtocol>();
-@@ -547,13 +590,25 @@ void Application::InitializeProtocol() {
+@@ -547,13 +598,25 @@ void Application::InitializeProtocol() {
      protocol_->OnConnected([this]() { DismissAlert(); });
  
      protocol_->OnNetworkError([this](const std::string& message) {
@@ -133,7 +148,7 @@ index 31de205..5777414 100644
          }
      });
  
-@@ -568,6 +623,9 @@ void Application::InitializeProtocol() {
+@@ -568,6 +631,9 @@ void Application::InitializeProtocol() {
      });
  
      protocol_->OnAudioChannelClosed([this, &board]() {
@@ -143,7 +158,7 @@ index 31de205..5777414 100644
          board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
          Schedule([this]() {
              auto display = Board::GetInstance().GetDisplay();
-@@ -576,7 +634,7 @@ void Application::InitializeProtocol() {
+@@ -576,7 +642,7 @@ void Application::InitializeProtocol() {
          });
      });
  
@@ -152,7 +167,7 @@ index 31de205..5777414 100644
          // Parse JSON data
          auto type = cJSON_GetObjectItem(root, "type");
          if (!cJSON_IsString(type)) {
-@@ -622,11 +680,23 @@ void Application::InitializeProtocol() {
+@@ -622,11 +688,23 @@ void Application::InitializeProtocol() {
                  return;
              }
              if (strcmp(state->valuestring, "start") == 0) {
@@ -176,7 +191,7 @@ index 31de205..5777414 100644
                  Schedule([this]() {
                      if (GetDeviceState() == kDeviceStateSpeaking) {
                          if (listening_mode_ == kListeningModeManualStop) {
-@@ -725,30 +795,6 @@ void Application::InitializeProtocol() {
+@@ -725,30 +803,6 @@ void Application::InitializeProtocol() {
      protocol_->Start();
  }
  
@@ -207,7 +222,7 @@ index 31de205..5777414 100644
  void Application::Alert(const char* status, const char* message, const char* emotion,
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
-@@ -833,6 +879,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
+@@ -833,6 +887,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
          if (!protocol_->OpenAudioChannel()) {
              // Return to idle so the device is not stuck in the connecting
              // state (not every failure path reports a network error)
@@ -215,7 +230,7 @@ index 31de205..5777414 100644
              SetDeviceState(kDeviceStateIdle);
              return;
          }
-@@ -970,6 +1017,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
+@@ -970,6 +1025,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
              // Return to idle so the device is not stuck in the connecting
              // state (not every failure path reports a network error), and
              // wake word detection is re-enabled by the idle state handler.
@@ -223,7 +238,7 @@ index 31de205..5777414 100644
              SetDeviceState(kDeviceStateIdle);
              return;
          }
-@@ -1173,6 +1221,9 @@ void Application::Schedule(std::function<void()>&& callback) {
+@@ -1173,6 +1229,9 @@ void Application::Schedule(std::function<void()>&& callback) {
  }
  
  void Application::AbortSpeaking(AbortReason reason) {
