@@ -1,7 +1,7 @@
-name: StackChan audio trial
+name: StackChan Wi-Fi RX trial
 on:
   push:
-    branches: [experiment/audio-trial]
+    branches: [experiment/wifi-rx]
     paths: ['.github/workflows/build-stock.yml', 'firmware/**']
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
           find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: stackchan-audio-trial
+          name: stackchan-wifi-rx-trial
           path: stock/
           if-no-files-found: error
           retention-days: 7
