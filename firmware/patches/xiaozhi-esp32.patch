@@ -120,7 +120,7 @@ index 31de205..d33cc91 100644
  
 -    if (ota_->HasMqttConfig()) {
 +#ifdef CONFIG_STACKCHAN_AI_AUDIO_TRIAL
-+    const bool prefer_websocket = !ota_->HasMqttConfig() && ota_->HasWebsocketConfig();
++    const bool prefer_websocket = true; // Local A8 experiment only.
 +    tts_timeout_ticks.store(pdMS_TO_TICKS(prefer_websocket ? 60000 : 20000));
 +    tts_recovery_closed.store(false);
 +    tts_progress.store(0);
@@ -129,7 +129,8 @@ index 31de205..d33cc91 100644
 +#endif
 +    if (ota_->HasMqttConfig() && !prefer_websocket) {
          protocol_ = std::make_unique<MqttProtocol>();
-     } else if (ota_->HasWebsocketConfig()) {
+-    } else if (ota_->HasWebsocketConfig()) {
++    } else if (prefer_websocket || ota_->HasWebsocketConfig()) {
          protocol_ = std::make_unique<WebsocketProtocol>();
 @@ -547,17 +610,33 @@ void Application::InitializeProtocol() {
      protocol_->OnConnected([this]() { DismissAlert(); });
@@ -674,15 +675,17 @@ index e0e3df9..00ea1b6 100644
  WebsocketProtocol::WebsocketProtocol() { event_group_handle_ = xEventGroupCreate(); }
  
  WebsocketProtocol::~WebsocketProtocol() { vEventGroupDelete(event_group_handle_); }
-@@ -80,6 +104,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
+@@ -80,6 +104,9 @@ bool WebsocketProtocol::OpenAudioChannel() {
      Settings settings("websocket", false);
      std::string url = settings.GetString("url");
      std::string token = settings.GetString("token");
++    url = "wss://192.168.0.82:8765/xiaozhi/v1/"; // LAN experiment only
++    token.clear(); // Never forward cloud credentials.
 +    voice_diag.reset();
      int version = settings.GetInt("version");
      if (version != 0) {
          version_ = version;
-@@ -107,6 +132,8 @@ bool WebsocketProtocol::OpenAudioChannel() {
+@@ -107,6 +134,8 @@ bool WebsocketProtocol::OpenAudioChannel() {
  
      websocket_->OnData([this](const char* data, size_t len, bool binary) {
          if (binary) {
@@ -691,7 +694,7 @@ index e0e3df9..00ea1b6 100644
              if (on_incoming_audio_ != nullptr) {
                  if (version_ == 2) {
                      BinaryProtocol2* bp2 = (BinaryProtocol2*)data;
-@@ -138,7 +165,9 @@ bool WebsocketProtocol::OpenAudioChannel() {
+@@ -138,7 +167,9 @@ bool WebsocketProtocol::OpenAudioChannel() {
                          .payload = std::vector<uint8_t>((uint8_t*)data, (uint8_t*)data + len)}));
                  }
              }
@@ -701,7 +704,7 @@ index e0e3df9..00ea1b6 100644
              // Parse JSON data
              auto root = cJSON_ParseWithLength(data, len);
              auto type = cJSON_GetObjectItem(root, "type");
-@@ -146,6 +175,20 @@ bool WebsocketProtocol::OpenAudioChannel() {
+@@ -146,6 +177,20 @@ bool WebsocketProtocol::OpenAudioChannel() {
                  if (strcmp(type->valuestring, "hello") == 0) {
                      ParseServerHello(root);
                  } else {
