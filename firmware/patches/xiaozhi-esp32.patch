@@ -1238,7 +1238,7 @@ index 75c4209..65d8caf 100644
      int keepalive_interval = settings.GetInt("keepalive", 240);
      publish_topic_ = settings.GetString("publish_topic");
 +    // Isolated local A8 experiment: never send cloud credentials or topics.
-+    endpoint = "192.168.0.82:8883";
++    endpoint = "192.168.1.100:8883";
 +    client_id = "stackchan-local-a8";
 +    username.clear();
 +    password.clear();
