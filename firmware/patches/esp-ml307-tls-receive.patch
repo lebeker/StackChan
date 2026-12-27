@@ -27,3 +27,39 @@ diff --git a/src/esp/esp_ssl.cc b/src/esp/esp_ssl.cc
          if (stream_callback_) {
              data.resize(ret);
              stream_callback_(data);
+diff --git a/src/esp/esp_mqtt.cc b/src/esp/esp_mqtt.cc
+--- a/src/esp/esp_mqtt.cc
++++ b/src/esp/esp_mqtt.cc
+@@ -26,7 +26,31 @@
+     mqtt_config.broker.address.port = broker_port;
+     if (broker_port == 8883) {
+         mqtt_config.broker.address.transport = MQTT_TRANSPORT_OVER_SSL;
+-        mqtt_config.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
++        if (broker_address == "192.168.0.82" && broker_port == 8883) {
++            static constexpr char local_ca[] = R"PEM(-----BEGIN CERTIFICATE-----
++MIIDFTCCAf2gAwIBAgIJANeNy0JtyPBHMA0GCSqGSIb3DQEBCwUAMCgxJjAkBgNV
++BAMMHVN0YWNrQ2hhbiBsb2NhbCBkaWFnbm9zdGljIENBMB4XDTI2MTIyNjEyMzE1
++MloXDTI3MDEwMjEyMzE1MlowKDEmMCQGA1UEAwwdU3RhY2tDaGFuIGxvY2FsIGRp
++YWdub3N0aWMgQ0EwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDGxJn2
++grPUd2mzXnky38IXQZ/aAK4eSAs9K6hCKlQRggKKaQEhkLAqfy7rHgiFpzpvR3pE
++8ccxAazs553z9asbNwrPbncd47QbCDSl4SaX6qKvh8fQR931ljt4xQk+PKsjRDyn
++PPyui5DSPd5B3cg696MTk13D3cx3rkeiz7Er1cLu7rGSwc8o5eiLseKmJ6+I5nQJ
++zDKcTdzijOD76d0kqh+ZvK8x0xpW3d6JpVUvUPdy8SUehc1HWCTYrB9QftoKtWOu
++7EIpCpx2PoG21TO1Ay3byrP8yP8Ieycy1vpwqD5IVtrFPqElhGqMR6Sr2vKuunJ0
++FFPlb5ZRZ8UU5C7pAgMBAAGjQjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/
++BAQDAgEGMB0GA1UdDgQWBBQBMXRQerp7XUi2ivRcCi88j6Z6NjANBgkqhkiG9w0B
++AQsFAAOCAQEABSHXhfoKtyjOCCJfi6pkH7udXiMlswxCtVrAM3Pp7V1svtdvQGsn
++XHjVOHf0Y+BCvvQBZwDhcSAHaj844Y0hv2jh8VRzRz9Co3CpaSXlSmfq4XAM9qOU
++7MEI8iMtSZssWeJYuJNC8YfbyoKN793iTp31NGCVhYdBh6VSgfmiTrRrwi/xYgWA
++AkYzN09OY6Dpaoqe5au1JliBgXbREtFSC6bANPWJRV0/NjB9JGMNOLjBKrj6ltyC
++IpNVWwBFfVc2y1wODVi8IEri2I2Bjn0nuR5tumYGF0/0B+q/q1ukYHT76eISlPMQ
++i6GddUThx1BzrWjoxXrZdJiosyoO6BnjtQ==
++-----END CERTIFICATE-----)PEM";
++            mqtt_config.broker.verification.certificate = local_ca;
++            mqtt_config.broker.verification.certificate_len = sizeof(local_ca);
++        } else {
++            mqtt_config.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
++        }
+     } else {
+         mqtt_config.broker.address.transport = MQTT_TRANSPORT_OVER_TCP;
+     }

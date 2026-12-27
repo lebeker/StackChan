@@ -1,7 +1,7 @@
-name: StackChan UDP playout recovery trial
+name: StackChan local A8 MQTT trial
 on:
   push:
-    branches: [experiment/udp-playout-recover]
+    branches: [experiment/local-a8-mqtt]
     paths: ['.github/workflows/build-stock.yml', 'firmware/**']
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
           find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: stackchan-udp-recover-trial
+          name: stackchan-local-a8-mqtt
           path: stock/
           if-no-files-found: error
           retention-days: 7
